@@ -1,0 +1,12 @@
+[project]
+name = "odds-desk"
+version = "0.1.0"
+description = "A small forecasting research agent, traced with Sentry Agent Tracing"
+requires-python = ">=3.10"
+dependencies = ["google-genai>=1.29", "sentry-sdk>=3.0", "requests>=2.31"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
