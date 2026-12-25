@@ -92,7 +92,7 @@ def agent_span(model: str, harness: str, user_text: str) -> Iterator[Any]:
 
 
 @contextmanager
-def tool_span(name: str, description: str, arguments: dict) -> Iterator[Any]:
+def tool_span(name: str, description: str, arguments: dict, harness: str) -> Iterator[Any]:
     with sentry_sdk.start_span(
         name=f"execute_tool {name}",
         attributes={
@@ -103,6 +103,7 @@ def tool_span(name: str, description: str, arguments: dict) -> Iterator[Any]:
             "gen_ai.tool.name": name,
             "gen_ai.tool.description": description,
             "gen_ai.tool.call.arguments": json.dumps(arguments, ensure_ascii=False),
+            "oddsdesk.harness": harness,
         },
     ) as span:
         yield span

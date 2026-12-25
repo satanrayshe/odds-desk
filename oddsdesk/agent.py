@@ -125,6 +125,9 @@ class Harness:
     # Once the model has had a turn to use a page, keep only this many
     # characters of it in the history that is resent on every later request.
     trim_read_pages: int | None = None
+    # Refuse to fetch a URL that appears nowhere in the conversation: no tool
+    # returned it and the user did not give it, so the model made it up.
+    refuse_invented_urls: bool = False
 
 
 HARNESSES = {
@@ -152,6 +155,7 @@ HARNESSES["v3"] = replace(
     stop_search_loops=True,
     trim_read_pages=1500,
 )
+HARNESSES["v4"] = replace(HARNESSES["v3"], name="v4", refuse_invented_urls=True)
 
 
 @dataclass
@@ -312,15 +316,19 @@ class Agent:
     # tools
     # ------------------------------------------------------------------ #
 
-    def _run_tool(self, name: str, arguments: dict, memo: dict) -> tuple[dict, ToolCall]:
-        """Run one tool call. Returns (what the model is told, a record of it)."""
+    def _run_tool(self, name: str, arguments: dict, memo: dict, history: list | None = None) -> tuple[dict, ToolCall]:
+        """Run one tool call. Returns (what the model is told, a record of it).
+
+        `history` is the conversation so far, used to tell found URLs from invented ones.
+        """
         key = (name, json.dumps(arguments, sort_keys=True))
         started = time.monotonic()
-        with tracing.tool_span(name, TOOL_DESCRIPTIONS.get(name, ""), arguments) as span:
+        with tracing.tool_span(name, TOOL_DESCRIPTIONS.get(name, ""), arguments, self.harness.name) as span:
             reused = self.harness.reuse_identical_calls and key in memo
             error_kind = None
             if reused:
-                payload = {"note": "You already made this exact call. Same result as before.", **memo[key]}
+                earlier_payload, error_kind = memo[key]
+                payload = {"note": "You already made this exact call. Same result as before.", **earlier_payload}
                 span.set_attribute("oddsdesk.tool.reused", True)
             else:
                 try:
@@ -333,6 +341,16 @@ class Agent:
                         and (reason := tools.unreadable_reason(str(arguments.get("url", ""))))
                     ):
                         raise tools.ToolError("unreadable_url", reason)
+                    if (
+                        name == "read_page"
+                        and self.harness.refuse_invented_urls
+                        and str(arguments.get("url", "")).rstrip(_URL_TAIL) not in known_urls(history or [])
+                    ):
+                        raise tools.ToolError(
+                            "invented_url",
+                            "not fetched: no search returned this url. Only open a url copied exactly from a "
+                            "result. A headline without a url cannot be opened; use the headline itself.",
+                        )
                     if self.harness.stop_search_loops and name in ("search_news", "search_markets"):
                         query = str(arguments.get("query", ""))
                         earlier = [past for past in memo.setdefault(("queries", name), []) if similar_queries(past, query)]
@@ -361,7 +379,7 @@ class Agent:
                 except TypeError as error:
                     error_kind = "bad_arguments"
                     payload = {"error": f"bad_arguments: {error}"}
-                memo[key] = payload
+                memo[key] = (payload, error_kind)
             text = json.dumps(payload, ensure_ascii=False)
             span.set_attribute("gen_ai.tool.call.result", text[:8000])
             span.set_attribute("oddsdesk.tool.result_chars", len(text))
@@ -451,7 +469,7 @@ class Agent:
                         if record.ok:
                             answer = arguments
                     else:
-                        payload, record = self._run_tool(call.name, arguments, memo)
+                        payload, record = self._run_tool(call.name, arguments, memo, contents)
                         calls.append(record)
                         if budget is not None:
                             used = sum(1 for made in calls if made.name != "submit_forecast")
@@ -557,6 +575,24 @@ def validate_forecast(forecast: dict) -> str:
     if not str(forecast.get("summary", "")).strip():
         raise tools.ToolError("bad_arguments", "summary is missing")
     return "recorded"
+
+
+_URL = re.compile(r"https?://[^\s\"'<>]+")
+_URL_TAIL = "/.,;:)"
+
+
+def known_urls(contents: list) -> set[str]:
+    """Every URL in the user's messages and the tool results (not in the model's own words)."""
+    found: set[str] = set()
+    for content in contents:
+        if content.role != "user":
+            continue
+        for part in content.parts or []:
+            text = part.text or ""
+            if part.function_response is not None:
+                text += json.dumps(part.function_response.response, ensure_ascii=False)
+            found.update(url.rstrip(_URL_TAIL) for url in _URL.findall(text))
+    return found
 
 
 _QUERY_STOPWORDS = {

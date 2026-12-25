@@ -328,3 +328,66 @@ def test_follow_up_can_be_answered_in_words(spans):
 def test_key_evidence_sent_as_one_string_stays_one_item():
     agent, _ = make_agent([reply(call("submit_forecast", probability_percent=12, summary="S.", key_evidence="Markets say 12%."))])
     assert agent.run(agent.start("Q?")).key_evidence == ["Markets say 12%."]
+
+
+def test_v4_refuses_a_url_no_tool_returned_and_does_not_fetch_it(spans):
+    fetched = []
+    functions = {
+        "search_news": lambda query: [{"title": "Waymo expands", "source": "KTVU"}, {"title": "b", "url": "https://real.example/b"}],
+        "read_page": lambda url: fetched.append(url) or {"url": url, "text": "page text " * 50},
+    }
+    script = [
+        reply(call("search_news", query="waymo")),
+        reply(call("read_page", url="https://www.ktvu.com/news/waymo-expands")),
+        reply(call("read_page", url="https://real.example/b")),
+        reply(SUBMIT),
+    ]
+    agent, _ = make_agent(script, harness=HARNESSES["v4"], tool_functions=functions)
+    forecast = agent.run(agent.start("Will x happen?"))
+    assert fetched == ["https://real.example/b"]
+    assert [c.error for c in forecast.tool_calls if c.name == "read_page"] == ["invented_url", None]
+    refused = [s for s in by_op(spans(), "gen_ai.execute_tool") if s["attributes"].get("error.type") == "invented_url"]
+    assert len(refused) == 1 and refused[0]["status"] == "error"
+
+
+def test_v4_can_read_a_url_the_user_gave_or_an_earlier_turn_found():
+    fetched = []
+    functions = {
+        "search_news": lambda query: [{"title": "a", "url": "https://real.example/a"}, {"title": "b"}],
+        "read_page": lambda url: fetched.append(url) or {"url": url, "text": "page text " * 50},
+    }
+    script = [
+        reply(call("search_news", query="q")), reply(SUBMIT),
+        reply(call("read_page", url="https://real.example/a")), reply(call("read_page", url="https://user.example/c")), reply(SUBMIT),
+    ]
+    agent, _ = make_agent(script, harness=HARNESSES["v4"], tool_functions=functions)
+    session = agent.start("Will x happen?")
+    agent.run(session)
+    agent.run(session, "Read https://user.example/c too.")
+    assert fetched == ["https://real.example/a", "https://user.example/c"]
+
+
+def test_v4_does_not_accept_a_shortened_form_of_a_known_url():
+    functions = {"search_news": lambda query: [{"title": "a", "url": "https://real.example/a/long-story"}, {"title": "b"}], "read_page": lambda url: {"text": "x"}}
+    script = [reply(call("search_news", query="q")), reply(call("read_page", url="https://real.example/a")), reply(SUBMIT)]
+    agent, _ = make_agent(script, harness=HARNESSES["v4"], tool_functions=functions)
+    assert [c.error for c in agent.run(agent.start("Q?")).tool_calls][1] == "invented_url"
+
+
+def test_tool_spans_carry_the_harness_version(spans):
+    agent, _ = make_agent([reply(call("search_news", query="x")), reply(SUBMIT)], harness=HARNESSES["v3"])
+    agent.run(agent.start("Q?"))
+    assert {s["attributes"].get("oddsdesk.harness") for s in by_op(spans(), "gen_ai.execute_tool")} == {"v3"}
+
+
+def test_a_refused_call_repeated_from_memory_is_still_an_error(spans):
+    def failing(url):
+        raise tools.ToolError("http_404", "HTTP 404")
+
+    again = call("read_page", url="https://real.example/a")
+    functions = {"search_news": lambda query: [{"title": "a", "url": "https://real.example/a"}, {"title": "b"}], "read_page": failing}
+    agent, _ = make_agent([reply(call("search_news", query="q")), reply(again), reply(again), reply(SUBMIT)], harness=HARNESSES["v4"], tool_functions=functions)
+    forecast = agent.run(agent.start("Q?"))
+    assert [c.error for c in forecast.tool_calls if c.name == "read_page"] == ["http_404", "http_404"]
+    pages = [s for s in by_op(spans(), "gen_ai.execute_tool") if s["attributes"]["gen_ai.tool.name"] == "read_page"]
+    assert [s["status"] for s in pages] == ["error", "error"]
