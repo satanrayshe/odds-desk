@@ -132,6 +132,7 @@ Notes on the table:
 | A hung run looks healthy | `traces/v1.jsonl`, trace `b91fc86918094cab86c73a036694988c`: four spans, all `ok`, no `invoke_agent` |
 | The model builds links from headlines | `traces/v2.jsonl` and `traces/v3.jsonl`, `read_page` spans with `http_404` |
 | Made-up links are refused | `known_urls` in `oddsdesk/agent.py`, `test_v4_refuses_a_url_no_tool_returned_and_does_not_fetch_it`, `invented_url` spans in `traces/v4.jsonl` |
+| The example run at the top of this page | `traces/demo.jsonl` |
 | Follow-up turns form one conversation | `traces/conversation.jsonl`: three traces, one `gen_ai.conversation.id` |
 
 Page text in `traces/` is shortened, and prompts are left out of the model spans; Sentry has both.
