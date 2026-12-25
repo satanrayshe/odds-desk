@@ -103,12 +103,12 @@ The loop around the model has five versions. The older ones are kept so their tr
 
 ### Measured on the same eight questions
 
-One batch per version over [`examples/questions.txt`](examples/questions.txt), `gemini-3.1-flash-lite`, 25 December 2026, with a 300-second cap per question. The spans of every run are in [`traces/`](traces), and `python -m oddsdesk report traces/v1.jsonl` rebuilds the numbers. Each version was run once, so read this as one sample, not a benchmark; model latency in particular varies from hour to hour.
+One batch per version over [`examples/questions.txt`](examples/questions.txt), `gemini-3.1-flash-lite`, 25 December 2026, with a 300-second cap per question (added after the first v1 hang). The spans of every run are in [`traces/`](traces), and `python -m oddsdesk report traces/v1.jsonl` rebuilds the numbers. Each version was run once, so read this as one sample, not a benchmark; model latency in particular varies from hour to hour.
 
 | | v1 | v1.1 | v2 | v3 | v4 |
 |---|---|---|---|---|---|
 | Questions answered | 7 of 8 | 6 of 8 | 7 of 8 | 8 of 8 | 8 of 8 |
-| Runs that hung until the cap | 1 | 1 | 0 | 0 | 0 |
+| Questions that hung until stopped | 1 | 1 | 0 | 0 | 0 |
 | Mean time of the runs that finished | 50.6 s | 29.0 s | 33.1 s | 37.3 s | 17.1 s |
 | Model requests (failed or cut off) | 46 (2) | 53 (0) | 47 (2) | 48 (4) | 51 (1) |
 | Failed tool calls, and how many showed as errors | 12, 0 shown | 11, 11 shown | 5, 5 shown | 10, 10 shown | 13, 12 shown |
@@ -119,7 +119,7 @@ One batch per version over [`examples/questions.txt`](examples/questions.txt), `
 Notes on the table:
 
 - In v1, 12 of 13 `read_page` calls got no article: nine Google News redirect pages with zero characters of text and three 404s. All 12 spans had status `ok`.
-- The hung runs were waiting on a model request with no timeout. Their finished spans are in the table, but a killed run never sends its `invoke_agent` span.
+- The hung runs were waiting on a model request with no timeout. v1's question hung twice: the first attempt was stopped by hand after about 15 minutes and is the one in `traces/v1.jsonl`; the capped second attempt hung on its first request and left no spans. A killed run never sends its `invoke_agent` span.
 - v1.1's other unanswered question ended because the model sent `submit_forecast` with the key `",probability_percent"`. v2's hit the 12-step limit.
 - The three `search_loop` errors in v3 and six in v4 are searches the loop guard refused.
 - The one v4 failure that was not shown was a refused search repeated word for word: the copy replayed from memory was marked `ok`. That is fixed, with a test, and the fix is newer than the v4 batch.
